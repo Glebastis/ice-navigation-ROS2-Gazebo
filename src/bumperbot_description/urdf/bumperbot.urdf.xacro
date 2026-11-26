@@ -2,6 +2,13 @@
 
 <robot name="bumperbot" xmlns:xacro="http://ros.org/wiki/xacro">
 
+  <!-- ===== Поверхность (пробрасывается из launch) =====
+       asfalt = 1.0 | snow = 0.6 | ice = 0.25
+       ВАЖНО: аргументы объявляем ДО include — xacro разворачивает include
+       последовательно, и gazebo.xacro должен видеть $(arg mu_wheel). -->
+  <xacro:arg name="mu_wheel"  default="2.0"/>
+  <xacro:arg name="mu_caster" default="0.1"/>
+
   <!-- Include Gazebo Parameters -->
   <xacro:include filename="$(find bumperbot_description)/urdf/bumperbot_gazebo.xacro" />
   <xacro:property name="mesh_path" value="file://$(find bumperbot_description)/meshes" />
@@ -10,7 +17,7 @@
   
   <link name="base_link">
     <inertial>
-      <origin xyz="0 0 0.04" rpy="0.0 0.25 0.3" />
+      <origin xyz="0 0 0.005" rpy="0 0 0" />
       <mass value="8.2573504e-01"/>
       <inertia ixx="2.2124416e-02" ixy="-1.2294101e-04" ixz="3.4938785e-04"
                iyy="2.1193702e-02" iyz="-5.0120904e-05"
@@ -51,10 +58,8 @@
       </geometry>
     </visual>
     <collision>
-      <origin xyz="0 -0.015 0" rpy="1.57 0 0" />
-      <geometry>
-        <sphere radius="0.033"/>
-      </geometry>
+      <origin xyz="0 -0.015 0" rpy="1.5708 0 0" />
+      <geometry><sphere radius="0.033"/></geometry>
     </collision>
   </link>
 
@@ -63,10 +68,10 @@
     <parent link="base_link" />
     <child link="wheel_right_link" />
     <axis xyz="0 1 0" />
+    <dynamics damping="0.01" friction="0.0" />
   </joint>
   
-  <link
-    name="wheel_left_link">
+  <link name="wheel_left_link">
     <inertial>
       <origin xyz="0 0.014 0" rpy="0 0 0" />
       <mass value="0.0530086043217644" />
@@ -81,10 +86,8 @@
       </geometry>
     </visual>
     <collision>
-      <origin xyz="0 0.015 0" rpy="-1.57 0 0" />
-      <geometry>
-        <sphere radius="0.033"/>
-      </geometry>
+      <origin xyz="0 0.015 0" rpy="1.5708 0 0" />
+      <geometry><sphere radius="0.033"/></geometry>
     </collision>
   </link>
 
@@ -93,6 +96,7 @@
     <parent link="base_link" />
     <child link="wheel_left_link" />
     <axis xyz="0 1 0" />
+    <dynamics damping="0.01" friction="0.0" />
   </joint>
 
   <link name="caster_front_link">
@@ -118,10 +122,9 @@
   </link>
 
   <joint name="caster_front_joint" type="fixed">
-    <origin xyz="0.04755 0 -0.0275" rpy="0 0 0" />
-    <parent link="base_link" />
-    <child link="caster_front_link" />
-    <axis xyz="0 0 0" />
+      <origin xyz="0.0650 0 -0.0250" rpy="0 0 0" />
+      <parent link="base_link" />
+      <child link="caster_front_link" />
   </joint>
   
   <link name="caster_rear_link">
@@ -147,10 +150,9 @@
   </link>
 
   <joint name="caster_rear_joint" type="fixed">
-    <origin xyz="-0.04755 0 -0.0275" rpy="0 0 0" />
-    <parent link="base_link" />
-    <child link="caster_rear_link" />
-    <axis xyz="0 0 0" />
+      <origin xyz="-0.0650 0 -0.0250" rpy="0 0 0" />
+      <parent link="base_link" />
+      <child link="caster_rear_link" />
   </joint>
 
   <link name="imu_link">
@@ -184,5 +186,37 @@
     <child link="imu_link" />
     <axis xyz="0 0 0" />
   </joint>
+
+  <!-- ================= LiDAR ================= -->
+  <link name="laser_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.01" />
+      <inertia ixx="1e-5" ixy="0" ixz="0" iyy="1e-5" iyz="0" izz="1e-5" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.02" length="0.03" />
+      </geometry>
+      <material name="dark_grey">
+        <color rgba="0.2 0.2 0.2 1.0" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.02" length="0.03" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="laser_link" />
+    <!-- Лидар ставим сверху корпуса, чуть впереди центра, чтобы он не пересекался с IMU -->
+    <origin xyz="0.04 0 0.10" rpy="0 0 0" />
+  </joint>
+
 
 </robot>

@@ -17,8 +17,13 @@ def generate_launch_description():
                                         ),
                                       description="Absolute path to robot urdf file")
 
-    robot_description = ParameterValue(Command(["xacro ", LaunchConfiguration("model")]),
-                                       value_type=str)
+    mu_wheel_arg = DeclareLaunchArgument("mu_wheel", default_value="1.0",
+                                         description="Трение колёс (см. gazebo.launch.py)")
+
+    robot_description = ParameterValue(
+        Command(["xacro ", LaunchConfiguration("model"),
+                 " mu_wheel:=", LaunchConfiguration("mu_wheel")]),
+        value_type=str)
 
     robot_state_publisher_node = Node(
         package="robot_state_publisher",
@@ -41,6 +46,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         model_arg,
+        mu_wheel_arg,
         joint_state_publisher_gui_node,
         robot_state_publisher_node,
         rviz_node
