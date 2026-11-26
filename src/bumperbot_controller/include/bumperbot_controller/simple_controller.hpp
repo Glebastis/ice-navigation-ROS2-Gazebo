@@ -46,6 +46,14 @@ private:
 
     // Защита от первого сообщения
     bool first_msg_;
+    bool publish_tf_;
+
+    void cmdWatchdog();
+    rclcpp::TimerBase::SharedPtr cmd_watchdog_;
+    double cmd_timeout_;
+    rclcpp::Time last_cmd_time_;
+    bool got_cmd_;
+    bool last_cmd_nonzero_;
 };
 
 #endif // SIMPLE_CONTROLLER_HPP

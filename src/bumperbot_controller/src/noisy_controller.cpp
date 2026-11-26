@@ -28,10 +28,14 @@ NoisyController::NoisyController(const std::string& name)
     declare_parameter("wheel_radius", 0.033);
     declare_parameter("wheel_separation", 0.17);
     declare_parameter("encoder_noise_std", 0.005);
+    declare_parameter("publish_tf", true);
+    declare_parameter("child_frame_id", "base_footprint_noisy");
 
     wheel_radius_      = get_parameter("wheel_radius").as_double();
     wheel_separation_  = get_parameter("wheel_separation").as_double();
     encoder_noise_std_ = get_parameter("encoder_noise_std").as_double();
+    publish_tf_        = get_parameter("publish_tf").as_bool();
+    child_frame_id_    = get_parameter("child_frame_id").as_string();
 
     // Пересоздаём распределение с актуальным std из параметра
     encoder_noise_ = std::normal_distribution<double>(0.0, encoder_noise_std_);
@@ -39,7 +43,14 @@ NoisyController::NoisyController(const std::string& name)
     RCLCPP_INFO_STREAM(get_logger(), "Using wheel radius     " << wheel_radius_);
     RCLCPP_INFO_STREAM(get_logger(), "Using wheel separation " << wheel_separation_);
     RCLCPP_INFO_STREAM(get_logger(), "Encoder noise std      " << encoder_noise_std_);
+    RCLCPP_INFO_STREAM(get_logger(), "Child frame            " << child_frame_id_);
+    RCLCPP_INFO_STREAM(get_logger(), "Publish TF             " << (publish_tf_ ? "true" : "false"));
 
+    if (publish_tf_ && child_frame_id_ == "base_footprint") {
+        RCLCPP_WARN(get_logger(),
+                    "publish_tf=true и child_frame_id=base_footprint: TF odom->base_footprint "
+                    "будет конфликтовать с simple_controller / EKF. Для EKF ставьте publish_tf:=false");
+    }
     // --- Подписка и публикация ---
     joint_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/joint_states", 10,
@@ -50,7 +61,7 @@ NoisyController::NoisyController(const std::string& name)
 
     // --- Инвариантные поля одометрии ---
     odom_msg_.header.frame_id = "odom";
-    odom_msg_.child_frame_id  = "base_footprint_noisy";
+    odom_msg_.child_frame_id  = child_frame_id_;
     odom_msg_.pose.pose.orientation.x = 0.0;
     odom_msg_.pose.pose.orientation.y = 0.0;
     odom_msg_.pose.pose.orientation.z = 0.0;
@@ -59,7 +70,7 @@ NoisyController::NoisyController(const std::string& name)
     // --- TF ---
     transform_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
     transform_stamped_.header.frame_id = "odom";
-    transform_stamped_.child_frame_id  = "base_footprint_noisy";
+    transform_stamped_.child_frame_id  = child_frame_id_;
 
     prev_time_ = get_clock()->now();
 }
@@ -95,6 +106,28 @@ void NoisyController::jointCallback(const sensor_msgs::msg::JointState &state)
     // 2. Добавляем шум к показаниям энкодеров
     const double wheel_encoder_left  = state.position[left_idx]  + encoder_noise_(noise_generator_);
     const double wheel_encoder_right = state.position[right_idx] + encoder_noise_(noise_generator_);
+
+    // 2a. Сырые скорости колёс — для дед-зоны (ДО шума!)
+    const rclcpp::Time now_msg = state.header.stamp;
+    if (!first_msg_) {
+        const double raw_dt = (now_msg - prev_time_).seconds();
+        if (raw_dt > 1e-6) {
+            const double raw_fi_l = (state.position[left_idx]  - left_wheel_prev_pos_) / raw_dt;
+            const double raw_fi_r = (state.position[right_idx] - right_wheel_prev_pos_) / raw_dt;
+            constexpr double FI_DEADBAND = 0.01;
+            if (std::abs(raw_fi_l) < FI_DEADBAND && std::abs(raw_fi_r) < FI_DEADBAND) {
+                left_wheel_prev_pos_  = state.position[left_idx]  + encoder_noise_(noise_generator_);
+                right_wheel_prev_pos_ = state.position[right_idx] + encoder_noise_(noise_generator_);
+                prev_time_ = now_msg;
+                odom_msg_.header.stamp = now_msg;
+                odom_msg_.twist.twist.linear.x  = 0.0;
+                odom_msg_.twist.twist.angular.z = 0.0;
+                odom_pub_->publish(odom_msg_);
+                if (publish_tf_) { /* ... как в simple_controller ... */ }
+                return;
+            }
+        }
+    }
 
     // 3. Время
     const rclcpp::Time msg_time = state.header.stamp;
@@ -155,14 +188,16 @@ void NoisyController::jointCallback(const sensor_msgs::msg::JointState &state)
     odom_pub_->publish(odom_msg_);
 
     // 11. TF
-    transform_stamped_.transform.translation.x = x_;
-    transform_stamped_.transform.translation.y = y_;
-    transform_stamped_.transform.rotation.x = q.getX();
-    transform_stamped_.transform.rotation.y = q.getY();
-    transform_stamped_.transform.rotation.z = q.getZ();
-    transform_stamped_.transform.rotation.w = q.getW();
-    transform_stamped_.header.stamp = msg_time;
-    transform_broadcaster_->sendTransform(transform_stamped_);
+    if (publish_tf_) {
+        transform_stamped_.transform.translation.x = x_;
+        transform_stamped_.transform.translation.y = y_;
+        transform_stamped_.transform.rotation.x = q.getX();
+        transform_stamped_.transform.rotation.y = q.getY();
+        transform_stamped_.transform.rotation.z = q.getZ();
+        transform_stamped_.transform.rotation.w = q.getW();
+        transform_stamped_.header.stamp = msg_time;
+        transform_broadcaster_->sendTransform(transform_stamped_);
+    }
 }
 
 

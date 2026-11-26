@@ -72,7 +72,8 @@ SLAM ещё не реализованы, - см. раздел TODO.
         └── src/
             ├── simple_controller.cpp
             ├── noisy_controller.cpp
-            └── perturbation_node.cpp
+            ├── perturbation_node.cpp
+            └── ground_truth_node.cpp
 ```
 
 ## Что сделано
@@ -83,7 +84,7 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - `base_footprint` как точка отсчёта одометрии, `base_link` как корпус, IMU на корпусе.
 - **Лидар** (`laser_link`) на высоте 0.10 м над `base_link`, чуть впереди центра.  
 Публикует `/scan` (`sensor_msgs/LaserScan`), 360 лучей, 10 Гц, диапазон 0.12–10 м.  
-Лидар нужен для последующего SLAM — без него SLAM Toolbox работать не сможет.  
+Лидар нужен для последующего SLAM - без него SLAM Toolbox работать не сможет.  
 - Инерциальные параметры заданы для каждого звена.
 - Коллизии колёс заданы сферами - осознанный компромисс для упрощения контактной задачи  
   в Gazebo Classic (см. раздел «Известные ограничения»).
@@ -104,17 +105,17 @@ SLAM ещё не реализованы, - см. раздел TODO.
 
 ### 3. Демо-мир и пустой мир (`bumperbot_description`)
 
-- `worlds/small_warehouse.world` — склад из моделей AWS Robomaker: стены, стеллажи, 
+- `worlds/small_warehouse.world` - склад из моделей AWS Robomaker: стены, стеллажи, 
  паллеты, лампы, пол. Используется для демонстрации SLAM и навигации.
-- `worlds/empty.world` — пустой мир с плоскостью и солнцем. Используется для 
+- `worlds/empty.world` - пустой мир с плоскостью и солнцем. Используется для 
  отладки физики и контроллеров без препятствий.
 - Модели лежат в `models/` и устанавливаются в `share/bumperbot_description/models`. 
  `GAZEBO_MODEL_PATH` подхватывается через `<gazebo_ros gazebo_model_path="..."/>` 
  в `package.xml`, поэтому `gazebo_ros` находит модели без ручного экспорта.
 - `gazebo.launch.py` принимает аргументы:
- - `world` — абсолютный путь к `.world` (по умолчанию `small_warehouse.world`);
- - `mu_wheel` — коэффициент трения колёс (по умолчанию `1.0`);
- - `spawn_x`, `spawn_y`, `spawn_z`, `spawn_yaw` — точка и курс спавна робота.
+ - `world` - абсолютный путь к `.world` (по умолчанию `small_warehouse.world`);
+ - `mu_wheel` - коэффициент трения колёс (по умолчанию `1.0`);
+ - `spawn_x`, `spawn_y`, `spawn_z`, `spawn_yaw` - точка и курс спавна робота.
 
 
 ### 4. Контроллер (`bumperbot_controller`)
@@ -129,6 +130,12 @@ SLAM ещё не реализованы, - см. раздел TODO.
   (по умолчанию `/cmd_vel_raw` - напрямую в Gazebo).
 - Считает одометрию из `/joint_states` методом интегрирования приращений колёс.
 - Публикует `/bumperbot_controller/odom` (`nav_msgs/msg/Odometry`) и TF `odom → base_footprint`.
+- Имеет watchdog: если `/cmd_vel_teleop` не приходит дольше `cmd_timeout`
+  (по умолчанию 1.0 с), публикует нулевую скорость.
+- Защищён от скачков в `/joint_states` при спавне: приращение колеса,
+  превышающее физически возможное, игнорируется.
+- Дед-зона `FI_DEADBAND`: при почти нулевых скоростях колёс одометрия
+  не интегрируется, чтобы шум покоя ODE не накапливал ложный путь.
 
 #### `noisy_controller` - «шумная» одометрия
 
@@ -138,6 +145,11 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - Публикует `/bumperbot_controller/odom_noisy` и TF `odom → base_footprint_noisy`.
 - Использует отдельное TF-дерево (`base_footprint_noisy`), чтобы обе одометрии
   можно было визуализировать одновременно в RViz.
+- Параметр `publish_tf` (по умолчанию `true`) позволяет отключить публикацию TF,
+  когда `odom → base_footprint` публикует EKF.
+- Параметр `child_frame_id` переключает фрейм: `base_footprint_noisy` для
+  визуализации отдельной ветки в RViz, `base_footprint` - для подачи
+  в `robot_localization` без TF-lookup.
 
 #### `perturbation_node`: узел-возмутитель
 
@@ -145,14 +157,35 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - Вклинивается между simple_controller и Gazebo и искажает команды скорости.
 - Имеет главный переключатель enabled. Когда он выключен, команды проходят без изменений.
 - Реализованные механизмы возмущения (каждый с отдельным параметром):
-  - Гауссов шум на линейную и угловую скорость (`linear_noise_std`, `angular_noise_std`).
-  - Продольное проскальзывание (`slip_ratio`, `slip_threshold`). Мультипликативное затухание
-    линейной скорости, имитирует пробуксовку на снегу и льду.
-  - Боковой снос через угловое возмущение (`lateral_slip_gain`, `lateral_slip_frequency`).
-    Синусоидальный дрейф, амплитуда которого пропорциональна текущей линейной скорости.
-    Имитирует виляние на скользкой поверхности.
-  - Кочки (`bump_rate`, `bump_duration`, `bump_magnitude`). Пуассоновский процесс с импульсными
-    возмущениями, имитирует редкие неровности.
+- Гауссов шум на линейную и угловую скорость (`linear_noise_std`, `angular_noise_std`).
+- Продольное проскальзывание (`slip_ratio`, `slip_threshold`). Мультипликативное затухание
+  линейной скорости, имитирует пробуксовку на снегу и льду.
+- Боковой снос через угловое возмущение (`lateral_slip_gain`, `lateral_slip_frequency`).
+  Синусоидальный дрейф, амплитуда которого пропорциональна текущей линейной скорости.
+  Имитирует виляние на скользкой поверхности.
+- Кочки (`bump_rate`, `bump_duration`, `bump_magnitude`). Пуассоновский процесс с импульсными
+  возмущениями, имитирует редкие неровности.
+- Параметры можно менять на лету без перезапуска:
+  `ros2 param set /perturbation_node slip_ratio 0.5`
+- Watchdog `cmd_timeout_sec` (по умолчанию 0.5 с): если команды не приходят,
+  публикуется нулевая скорость, чтобы робот не «залипал» на последней команде.
+- Дед-зона: нулевая команда не возмущается, иначе шум крутит робота на месте.
+
+#### `ground_truth_node` - эталонное положение из Gazebo
+
+- Подписан на `/gazebo/model_states` (плагин `gazebo_ros_state` в мире).
+- Публикует `/bumperbot_controller/odom_ground_truth` (`nav_msgs/msg/Odometry`) -
+  **реальную** позу робота из физики Gazebo, без ошибок и шума.
+- Параметр `publish_tf` (по умолчанию `false`) позволяет опубликовать TF
+  `odom → base_footprint_gt` для визуализации в RViz. Для EKF оставляйте `false`:
+  TF `odom → base_footprint` должен принадлежать только одному источнику.
+- **Зачем нужен:** это эталон для количественной оценки. Сравнивая `odom`,
+  `odom_noisy` и `odometry/filtered` с `odom_ground_truth`, можно измерить,
+  насколько EKF приблизил оценку к реальности. Без него сравнение «на глаз»
+  в RViz остаётся субъективным.
+- **Не дублирует `simple_controller`:** `simple_controller` интегрирует колёсную
+  одометрию и накапливает ошибку; `ground_truth_node` читает позу модели
+  напрямую из Gazebo и ошибки не накапливает.
 
 **Зачем три узла?** Это позволяет независимо управлять тем, что видит система
 и как движется робот. `simple_controller` даёт эталонную одометрию. `noisy_controller`
@@ -165,11 +198,17 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - `controller.launch.py` - запуск контроллеров с аргументами:
   - `use_simple_controller` (по умолчанию `True`)
   - `use_noisy_controller` (по умолчанию `True`)
+  - `use_perturbation` (по умолчанию `False`)
+  - `use_ground_truth` (по умолчанию `True`)
+  - `publish_tf` (по умолчанию `True`) - публикуют ли контроллеры TF
+    `odom → base_footprint`. **Для EKF ставьте `False`.**
+  - `noisy_child_frame` (по умолчанию `base_footprint_noisy`) -
+    в каком фрейме публикуется шумная одометрия. Для EKF ставьте
+    `base_footprint`, чтобы `robot_localization` принял `/odom_noisy`
+    без TF-lookup.
   - `wheel_radius`, `wheel_separation` - геометрия робота
   - `wheel_radius_error`, `wheel_separation_error` - систематические ошибки
   - `encoder_noise_std` - шум энкодеров
-- `joystick_teleop.launch.py` - запуск `joy` и `joy_teleop` для управления с джойстика
-  (публикует `/cmd_vel_teleop`).
 
 ## Как запустить
 
@@ -216,21 +255,30 @@ ros2 launch bumperbot_controller controller.launch.py use_perturbation:=True
 
 7. Проверить лидар:
 ```bash
-bash +ros2 topic echo /scan --field ranges
+bash ros2 topic echo /scan --field ranges
 ```
+
+8. Сравнить с эталоном из Gazebo:
+```bash
+ros2 topic echo /bumperbot_controller/odom_ground_truth --field pose.pose.position
+```
+Это реальная поза робота в симуляции. Разница между ней и odom/odom_noisy
+показывает накопленную ошибку одометрии.
+
 
 ## Режимы работы
 
-| Режим | use_simple_controller | use_noisy_controller | use_perturbation |
-|---|---|---|---|
-| Чистая одометрия | True | False | False |
-| Шумная одометрия | True | True | False |
-| Только возмутитель | True | False | True |
-| Возмутитель и шумная одометрия | True | True | True |
+| Режим | use_simple | use_noisy | use_perturbation | use_ground_truth | publish_tf |
+|---|---|---|---|---|---|
+| Чистая одометрия | True | False | False | True | True |
+| Шумная одометрия | True | True | False | True | True |
+| Только возмутитель | True | False | True | True | True |
+| Возмутитель + шумная | True | True | True | True | True |
+| **Подготовка к EKF** | True | True | True | True | **False** |
 
 ## Известные ограничения
 
-- **Коллизии колёс — сферы, а не цилиндры.**. При попытке заменить сферы цилиндрами проект упёрся 
+- **Коллизии колёс - сферы, а не цилиндры.**. При попытке заменить сферы цилиндрами проект упёрся 
   в серьёзную пробуксовку: в Gazebo Classic (ODE) контакт «цилиндр–плоскость» численно неустойчив 
   при высоких коэффициентах трения и малом шаге симуляции. Колёса крутились, но тяга не передавалась, 
   и робот либо стоял, либо двигался рывками. После возврата к сферам поведение стабилизировалось, 
@@ -253,12 +301,13 @@ bash +ros2 topic echo /scan --field ranges
 - [x] bumperbot_controller: узел-возмутитель (perturbation node) -
 - [x] Демо-мир в Gazebo Classic (склад).
 - [x] Пустой мир для отладки физики.
-- [x] Лидар (laser_link, /scan) — необходим для SLAM.
+- [x] Лидар (laser_link, /scan) - необходим для SLAM.
 - [ ] EKF для компенсации шумной одометрии.
 - [ ] Визуализация TF одометрий в RViz (конфиг display.rviz для режима сравнения).
 - [ ] SLAM (Graph SLAM / SLAM Toolbox) в условиях шумной одометрии.
 - [ ] Переход на Gazebo Sim (Ignition). Отдельная задача, после стабилизации основного функционала.
-- [ ] Настройка джойстика для плавного управления (мертвая зона, масштабирование осей).
+- [x] Настройка джойстика для плавного управления (телеуправление реализовано и проверено.).
+- [x] `ground_truth_node` - эталонная поза из Gazebo для количественного сравнения.
 
 ## Disclaimer
 - Описание робота и конфигурация симуляции в этом проекте основаны на учебных материалах  

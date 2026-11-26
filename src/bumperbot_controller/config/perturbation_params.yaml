@@ -3,6 +3,10 @@ perturbation_node:
     # Главный переключатель
     enabled: true
 
+    # Watchdog: если команды не приходили дольше N секунд, публикуются нули.
+    # 0.0 = отключить watchdog.
+    cmd_timeout_sec: 0.5
+
     # 1. Гауссов шум на команды (нулевое среднее, не накапливается)
     linear_noise_std: 0.1      # м/с
     angular_noise_std: 0.2     # рад/с
@@ -18,5 +22,5 @@ perturbation_node:
 
     # 4. Кочки (пуассоновский процесс)
     bump_rate: 1.0              # событий в секунду
-    bump_duration: 0.001          # секунд
+    bump_duration: 0.15          # секунд
     bump_magnitude: 0.1         # амплитуда (м/с для linear, рад/с для angular)
