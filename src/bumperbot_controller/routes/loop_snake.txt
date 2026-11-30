@@ -1,0 +1,13 @@
+straight 8 0.12
+turn +90
+straight 0.3 0.12
+turn -90
+straight 4.3 0.12 
+turn +110
+straight 6 0.12
+turn +115
+straight 17 0.12
+turn +120
+straight 6 0.12
+turn +110
+straight 4 0.12

@@ -23,6 +23,7 @@ def launch_controllers(context, *args, **kwargs):
     _perturb = as_bool("use_perturbation")
     _publish_tf = as_bool("publish_tf")
     noisy_child_frame = LaunchConfiguration("noisy_child_frame").perform(context)
+    noisy_tf_child_frame = LaunchConfiguration("noisy_tf_child_frame").perform(context)
 
     if _perturb and not _simple:
         print(
@@ -30,12 +31,12 @@ def launch_controllers(context, *args, **kwargs):
             "use_simple_controller:=False — в /cmd_vel никто не публикует, "
             "возмутитель не получит команд.", file=sys.stderr)
 
-    if _publish_tf and noisy_child_frame == "base_footprint":
+    if _publish_tf and noisy_tf_child_frame == "base_footprint":
         print(
             "[controller.launch.py] WARNING: publish_tf:=True и "
-            "noisy_child_frame:=base_footprint — TF odom->base_footprint будут "
+            "noisy_tf_child_frame:=base_footprint — TF odom->base_footprint будут "
             "публиковать simple_controller и noisy_controller одновременно. "
-            "Для EKF ставьте publish_tf:=False.", file=sys.stderr)
+            "Оставьте noisy_tf_child_frame:=base_footprint_noisy.", file=sys.stderr)
 
     wheel_radius = float(LaunchConfiguration("wheel_radius").perform(context))
     wheel_separation = float(LaunchConfiguration("wheel_separation").perform(context))
@@ -71,6 +72,7 @@ def launch_controllers(context, *args, **kwargs):
              "publish_tf": _publish_tf,
              # базовый фрейм шумной одометрии: для EKF -> base_footprint
              "child_frame_id": noisy_child_frame,
+             "tf_child_frame": noisy_tf_child_frame,
              "use_sim_time": use_sim_time}],
         condition=IfCondition(use_noisy_controller),
     )
@@ -91,8 +93,18 @@ def launch_controllers(context, *args, **kwargs):
         executable="ground_truth_node",
         parameters=[
             {"model_name": "bumperbot",
+             # GT живёт в world, НЕ в odom: odom — это оценка, world — физика Gazebo
+             "parent_frame": "world",
              "child_frame": "base_footprint_gt",
-             "publish_tf": False,
+             # ВАЖНО: True. При False дерево теряет ветку world->base_footprint_gt,
+             # с ней теряется и точка сравнения в RViz / ate_eval.
+             "publish_tf": as_bool("gt_publish_tf"),
+             # 2D-сравнение: у Gazebo pose канонического link, z = 0.033
+             "flat_2d": True,
+             # якорь world->odom по реальной позе спавна
+             "publish_odom_anchor": False,
+             "odom_frame": "odom",
+             "anchor_delay_sec": 0.5,
              "use_sim_time": use_sim_time}],
         condition=IfCondition(LaunchConfiguration("use_ground_truth")),
     )
@@ -129,10 +141,19 @@ def generate_launch_description():
         "use_ground_truth", default_value="True",
         description="Publish /bumperbot_controller/odom_ground_truth from /gazebo/model_states")
 
+    gt_publish_tf_arg = DeclareLaunchArgument(
+        "gt_publish_tf", default_value="True",
+        description="Публиковать TF world->base_footprint_gt из ground_truth_node")
+
     noisy_child_frame_arg = DeclareLaunchArgument(
         "noisy_child_frame", default_value="base_footprint_noisy",
-        description="child_frame_id для noisy_controller. "
-                    "Для EKF: base_footprint (тогда статический TF не нужен)")
+        description="child_frame_id в сообщении odom_noisy. "
+                    "Для EKF: base_footprint (этого требует robot_localization)")
+
+    noisy_tf_child_frame_arg = DeclareLaunchArgument(
+        "noisy_tf_child_frame", default_value="base_footprint_noisy",
+        description="Имя фрейма в TF для noisy_controller. Не должно совпадать "
+                    "с base_footprint (его публикует simple_controller)")
 
     wheel_radius_arg = DeclareLaunchArgument(
         "wheel_radius", default_value="0.033")
@@ -156,7 +177,9 @@ def generate_launch_description():
         use_noisy_controller_arg,
         use_perturbation_arg,
         use_ground_truth_arg,
+        gt_publish_tf_arg,
         noisy_child_frame_arg,
+        noisy_tf_child_frame_arg,
         wheel_radius_arg,
         wheel_separation_arg,
         wheel_radius_error_arg,

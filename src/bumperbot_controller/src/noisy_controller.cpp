@@ -30,12 +30,18 @@ NoisyController::NoisyController(const std::string& name)
     declare_parameter("encoder_noise_std", 0.005);
     declare_parameter("publish_tf", true);
     declare_parameter("child_frame_id", "base_footprint_noisy");
+    // "" = как child_frame_id. Для EKF: child_frame_id:=base_footprint
+    // (этого требует robot_localization), а TF при этом остаётся
+    // base_footprint_noisy — иначе ветки конфликтуют.
+    declare_parameter("tf_child_frame", "");
 
     wheel_radius_      = get_parameter("wheel_radius").as_double();
     wheel_separation_  = get_parameter("wheel_separation").as_double();
     encoder_noise_std_ = get_parameter("encoder_noise_std").as_double();
     publish_tf_        = get_parameter("publish_tf").as_bool();
     child_frame_id_    = get_parameter("child_frame_id").as_string();
+    tf_child_frame_    = get_parameter("tf_child_frame").as_string();
+    if (tf_child_frame_.empty()) { tf_child_frame_ = child_frame_id_; }
 
     // Пересоздаём распределение с актуальным std из параметра
     encoder_noise_ = std::normal_distribution<double>(0.0, encoder_noise_std_);
@@ -46,7 +52,7 @@ NoisyController::NoisyController(const std::string& name)
     RCLCPP_INFO_STREAM(get_logger(), "Child frame            " << child_frame_id_);
     RCLCPP_INFO_STREAM(get_logger(), "Publish TF             " << (publish_tf_ ? "true" : "false"));
 
-    if (publish_tf_ && child_frame_id_ == "base_footprint") {
+    if (publish_tf_ && tf_child_frame_ == "base_footprint") {
         RCLCPP_WARN(get_logger(),
                     "publish_tf=true и child_frame_id=base_footprint: TF odom->base_footprint "
                     "будет конфликтовать с simple_controller / EKF. Для EKF ставьте publish_tf:=false");
@@ -70,7 +76,7 @@ NoisyController::NoisyController(const std::string& name)
     // --- TF ---
     transform_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
     transform_stamped_.header.frame_id = "odom";
-    transform_stamped_.child_frame_id  = child_frame_id_;
+    transform_stamped_.child_frame_id  = tf_child_frame_;
 
     prev_time_ = get_clock()->now();
 }
@@ -116,14 +122,45 @@ void NoisyController::jointCallback(const sensor_msgs::msg::JointState &state)
             const double raw_fi_r = (state.position[right_idx] - right_wheel_prev_pos_) / raw_dt;
             constexpr double FI_DEADBAND = 0.01;
             if (std::abs(raw_fi_l) < FI_DEADBAND && std::abs(raw_fi_r) < FI_DEADBAND) {
-                left_wheel_prev_pos_  = state.position[left_idx]  + encoder_noise_(noise_generator_);
-                right_wheel_prev_pos_ = state.position[right_idx] + encoder_noise_(noise_generator_);
+                // Синхронизируем prev_ теми же значениями, что пойдут в dp
+                // на следующем шаге (без лишних сэмплов шума — иначе скачок).
+                left_wheel_prev_pos_  = wheel_encoder_left;
+                right_wheel_prev_pos_ = wheel_encoder_right;
                 prev_time_ = now_msg;
+
+                tf2::Quaternion q;
+                q.setRPY(0.0, 0.0, theta_);
+
                 odom_msg_.header.stamp = now_msg;
+                odom_msg_.pose.pose.position.x = x_;
+                odom_msg_.pose.pose.position.y = y_;
+                odom_msg_.pose.pose.orientation.x = q.getX();
+                odom_msg_.pose.pose.orientation.y = q.getY();
+                odom_msg_.pose.pose.orientation.z = q.getZ();
+                odom_msg_.pose.pose.orientation.w = q.getW();
                 odom_msg_.twist.twist.linear.x  = 0.0;
                 odom_msg_.twist.twist.angular.z = 0.0;
+
+                // Стоим: vx = vyaw = 0 с МАЛОЙ дисперсией. Это утверждение
+                // «мы уверены, что стоим» — именно оно гасит дрейф EKF.
+                odom_msg_.twist.covariance[0]  = 1e-6;
+                odom_msg_.twist.covariance[35] = 1e-6;
+                odom_msg_.pose.covariance[0]   = 1e-6;
+                odom_msg_.pose.covariance[7]   = 1e-6;
+                odom_msg_.pose.covariance[35]  = 1e-6;
+
                 odom_pub_->publish(odom_msg_);
-                if (publish_tf_) { /* ... как в simple_controller ... */ }
+
+                if (publish_tf_) {
+                    transform_stamped_.transform.translation.x = x_;
+                    transform_stamped_.transform.translation.y = y_;
+                    transform_stamped_.transform.rotation.x = q.getX();
+                    transform_stamped_.transform.rotation.y = q.getY();
+                    transform_stamped_.transform.rotation.z = q.getZ();
+                    transform_stamped_.transform.rotation.w = q.getW();
+                    transform_stamped_.header.stamp = now_msg;
+                    transform_broadcaster_->sendTransform(transform_stamped_);
+                }
                 return;
             }
         }
@@ -185,6 +222,20 @@ void NoisyController::jointCallback(const sensor_msgs::msg::JointState &state)
     odom_msg_.pose.pose.orientation.w = q.getW();
     odom_msg_.twist.twist.linear.x  = linear;
     odom_msg_.twist.twist.angular.z = angular;
+
+    // Ковариации обязательны: с нулями robot_localization считает vyaw из
+    // шумных энкодеров «идеальным измерением» и интегрирует шум как истину
+    // (курс EKF уползал на -8.6° за 100 с стоянки).
+    const double sigma_fi   = encoder_noise_std_ * std::sqrt(2.0) / dt.seconds();
+    const double sigma_vx   = wheel_radius_ * sigma_fi / std::sqrt(2.0);
+    const double sigma_vyaw = wheel_radius_ * sigma_fi * std::sqrt(2.0) / wheel_separation_;
+    odom_msg_.twist.covariance[0]  = sigma_vx   * sigma_vx;
+    odom_msg_.twist.covariance[35] = sigma_vyaw * sigma_vyaw;
+    // поза в odom0_config не фьюзится (x,y,yaw = false), заполняем для порядка
+    odom_msg_.pose.covariance[0]   = 1e-3;
+    odom_msg_.pose.covariance[7]   = 1e-3;
+    odom_msg_.pose.covariance[35]  = 1e-2;
+
     odom_pub_->publish(odom_msg_);
 
     // 11. TF

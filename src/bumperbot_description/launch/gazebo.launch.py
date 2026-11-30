@@ -27,8 +27,8 @@ def generate_launch_description():
         description="Absolute path to world file")
 
     mu_wheel_arg = DeclareLaunchArgument(
-        "mu_wheel", default_value="1.0",
-        description="Трение колёс: 1.0 асфальт / 0.6 снег / 0.25 лёд")
+        "mu_wheel", default_value="50.0",
+        description="Трение колёс: 50.0 асфальт / 25.0 мокрый асфальт / 10.0 лёд")
 
     # --- Точка спавна: свободный проход между стеной (x~0) и стеллажами (x~4.7).
     # Должна СОВПАДАТЬ с tools/run_mode.sh (SPAWN_X/Y/Z/YAW).

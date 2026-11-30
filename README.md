@@ -7,8 +7,8 @@
 
 На текущем этапе реализованы **описание робота с лидаром**, **интеграция с Gazebo Classic**,  
 **демо-мир (склад) и пустой мир**, **контроллер дифференциального привода с двумя режимами одометрии** (честная и шумная),  
-а также узел-возмутитель, который искажает команды скорости перед отправкой в симулятор.  
-SLAM ещё не реализованы, - см. раздел TODO.
+**узел-возмутитель**, который искажает команды скорости перед отправкой в симулятор, а также **SLAM** на базе SLAM Toolbox,  
+строящий карту в условиях шумной одометрии.
 
 ## Демонстрации
 
@@ -31,12 +31,18 @@ SLAM ещё не реализованы, - см. раздел TODO.
 (стеллажи, стены, паллеты, лампы). Робот заспавнен в свободном проходе.  
 Есть также пустой мир `empty.world` для отладки физики без препятствий.  
 
+**SLAM: карта склада.** SLAM Toolbox строит карту по данным лидара `/scan`.
+Синяя линия - траектория робота, красная - текущее положение.  
+На карте видны стеллажи, стены и проходы. SLAM на данный момент работает только на чистой одометрии, без вклуючения скользкой поверхности. Тестирование на льду + шумная одометрия в процессе.
+
+![SLAM demo](demos/slam_demo.png)
 
 ## Стек
 
 - Ubuntu 22.04
 - ROS 2 Humble
 - Gazebo Classic (Gazebo 11)
+- SLAM Toolbox
 
 ## Структура репозитория (на текущий момент)
 ```bash
@@ -50,30 +56,40 @@ SLAM ещё не реализованы, - см. раздел TODO.
     │   ├── models/
     │   ├── meshes/
     │   ├── rviz/
-    │   │   └── display.rviz
+    │   │   ├── display.rviz
+    │   │   └── slam.rviz
     │   ├── urdf/
     │   │   ├── bumperbot.urdf.xacro
     │   │   └── bumperbot_gazebo.xacro
     │   └── worlds/
-    └── bumperbot_controller/
+    ├── bumperbot_controller/
+    │   ├── CMakeLists.txt
+    │   ├── package.xml
+    │   ├── config/
+    │   │   ├── joy_config.yaml
+    │   │   ├── joy_teleop.yaml
+    │   │   └── perturbation_params.yaml
+    │   ├── include/bumperbot_controller/
+    │   │   ├── simple_controller.hpp
+    │   │   ├── noisy_controller.hpp
+    │   │   └── perturbation_node.hpp
+    │   ├── launch/
+    │   │   ├── controller.launch.py
+    │   │   └── joystick_teleop.launch.py
+    │   └── src/
+    │       ├── simple_controller.cpp
+    │       ├── noisy_controller.cpp
+    │       ├── perturbation_node.cpp
+    │       └── ground_truth_node.cpp
+    └── bumperbot_slam/
         ├── CMakeLists.txt
         ├── package.xml
         ├── config/
-        │   ├── joy_config.yaml
-        │   ├── joy_teleop.yaml
-        │   └── perturbation_params.yaml
-        ├── include/bumperbot_controller/
-        │   ├── simple_controller.hpp
-        │   ├── noisy_controller.hpp
-        │   └── perturbation_node.hpp
+        │   └── slam.yaml
         ├── launch/
-        │   ├── controller.launch.py
-        │   └── joystick_teleop.launch.py
-        └── src/
-            ├── simple_controller.cpp
-            ├── noisy_controller.cpp
-            ├── perturbation_node.cpp
-            └── ground_truth_node.cpp
+        │   └── slam.launch.py
+        └── rviz/
+            └── slam.rviz
 ```
 
 ## Что сделано
@@ -129,7 +145,7 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - Публикует команды в топик, задаваемый параметром `output_topic`
   (по умолчанию `/cmd_vel_raw` - напрямую в Gazebo).
 - Считает одометрию из `/joint_states` методом интегрирования приращений колёс.
-- Публикует `/bumperbot_controller/odom` (`nav_msgs/msg/Odometry`) и TF `odom → base_footprint`.
+- Публикует `/bumperbot_controller/odom` (`nav_msgs/msg/Odometry`) и TF `odom -> base_footprint`.
 - Имеет watchdog: если `/cmd_vel_teleop` не приходит дольше `cmd_timeout`
   (по умолчанию 1.0 с), публикует нулевую скорость.
 - Защищён от скачков в `/joint_states` при спавне: приращение колеса,
@@ -142,11 +158,11 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - Подписан на тот же `/joint_states`.
 - Добавляет **систематические ошибки** (завышенный радиус колеса, завышенная колея)
   и **гауссов шум на показания энкодеров** (`encoder_noise_std`).
-- Публикует `/bumperbot_controller/odom_noisy` и TF `odom → base_footprint_noisy`.
+- Публикует `/bumperbot_controller/odom_noisy` и TF `odom -> base_footprint_noisy`.
 - Использует отдельное TF-дерево (`base_footprint_noisy`), чтобы обе одометрии
   можно было визуализировать одновременно в RViz.
 - Параметр `publish_tf` (по умолчанию `true`) позволяет отключить публикацию TF,
-  когда `odom → base_footprint` публикует EKF.
+  когда `odom -> base_footprint` публикует EKF.
 - Параметр `child_frame_id` переключает фрейм: `base_footprint_noisy` для
   визуализации отдельной ветки в RViz, `base_footprint` - для подачи
   в `robot_localization` без TF-lookup.
@@ -177,8 +193,8 @@ SLAM ещё не реализованы, - см. раздел TODO.
 - Публикует `/bumperbot_controller/odom_ground_truth` (`nav_msgs/msg/Odometry`) -
   **реальную** позу робота из физики Gazebo, без ошибок и шума.
 - Параметр `publish_tf` (по умолчанию `false`) позволяет опубликовать TF
-  `odom → base_footprint_gt` для визуализации в RViz. Для EKF оставляйте `false`:
-  TF `odom → base_footprint` должен принадлежать только одному источнику.
+  `odom -> base_footprint_gt` для визуализации в RViz. Для EKF оставляйте `false`:
+  TF `odom -> base_footprint` должен принадлежать только одному источнику.
 - **Зачем нужен:** это эталон для количественной оценки. Сравнивая `odom`,
   `odom_noisy` и `odometry/filtered` с `odom_ground_truth`, можно измерить,
   насколько EKF приблизил оценку к реальности. Без него сравнение «на глаз»
@@ -193,7 +209,19 @@ SLAM ещё не реализованы, - см. раздел TODO.
 `perturbation_node` искажает саму физику движения. Комбинируя их, можно воспроизвести
 разные сценарии: от идеальных условий до полностью разваливающейся одометрии.
 
-### 5. Launch-файлы
+### 5. SLAM (`bumperbot_slam`)
+
+- Пакет `bumperbot_slam` содержит конфиг `config/slam.yaml` и launch-файл `launch/slam.launch.py`.
+- Используется **SLAM Toolbox** (`slam_toolbox`). Режим - `mapping` (построение карты).
+- SLAM Toolbox подписан на `/scan` и использует TF `odom -> base_footprint`
+  (его публикует `simple_controller` или EKF, в зависимости от режима).
+- Публикует `map -> odom` и карту в `/map` (`nav_msgs/msg/OccupancyGrid`).
+- Визуализация: `rviz/slam.rviz` с отображением карты, лидара, TF и траектории.
+- **Важно:** SLAM Toolbox не заменяет одометрию, а дополняет её. Если одометрия
+  сильно врёт (например, `noisy_controller` с большим шумом), карта будет
+  расползаться. Для стабильной карты используйте EKF-выход или `simple_controller`.
+
+### 6. Launch-файлы
 
 - `controller.launch.py` - запуск контроллеров с аргументами:
   - `use_simple_controller` (по умолчанию `True`)
@@ -201,7 +229,7 @@ SLAM ещё не реализованы, - см. раздел TODO.
   - `use_perturbation` (по умолчанию `False`)
   - `use_ground_truth` (по умолчанию `True`)
   - `publish_tf` (по умолчанию `True`) - публикуют ли контроллеры TF
-    `odom → base_footprint`. **Для EKF ставьте `False`.**
+    `odom -> base_footprint`. **Для EKF ставьте `False`.**
   - `noisy_child_frame` (по умолчанию `base_footprint_noisy`) -
     в каком фрейме публикуется шумная одометрия. Для EKF ставьте
     `base_footprint`, чтобы `robot_localization` принял `/odom_noisy`
@@ -209,6 +237,8 @@ SLAM ещё не реализованы, - см. раздел TODO.
   - `wheel_radius`, `wheel_separation` - геометрия робота
   - `wheel_radius_error`, `wheel_separation_error` - систематические ошибки
   - `encoder_noise_std` - шум энкодеров
+
+- `slam.launch.py` - запуск SLAM Toolbox с конфигом `slam.yaml`.
 
 ## Как запустить
 
@@ -265,6 +295,15 @@ ros2 topic echo /bumperbot_controller/odom_ground_truth --field pose.pose.positi
 Это реальная поза робота в симуляции. Разница между ней и odom/odom_noisy
 показывает накопленную ошибку одометрии.
 
+9. Запустить SLAM:
+```bash
+ros2 launch bumperbot_slam slam.launch.py
+```
+Карта появится в RViz (`slam.rviz`). Для сохранения карты:
+```bash
+ros2 run nav2_map_server map_saver_cli -f warehouse_map
+```
+
 
 ## Режимы работы
 
@@ -302,8 +341,9 @@ ros2 topic echo /bumperbot_controller/odom_ground_truth --field pose.pose.positi
 - [x] Демо-мир в Gazebo Classic (склад).
 - [x] Пустой мир для отладки физики.
 - [x] Лидар (laser_link, /scan) - необходим для SLAM.
-- [ ] EKF для компенсации шумной одометрии.
+- [x] EKF для компенсации шумной одометрии.
 - [ ] Визуализация TF одометрий в RViz (конфиг display.rviz для режима сравнения).
+- [x] SLAM (Graph SLAM / SLAM Toolbox) в условиях честной одометрии.
 - [ ] SLAM (Graph SLAM / SLAM Toolbox) в условиях шумной одометрии.
 - [ ] Переход на Gazebo Sim (Ignition). Отдельная задача, после стабилизации основного функционала.
 - [x] Настройка джойстика для плавного управления (телеуправление реализовано и проверено.).

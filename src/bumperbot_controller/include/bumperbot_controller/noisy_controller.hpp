@@ -41,11 +41,8 @@ private:
     std::unique_ptr<tf2_ros::TransformBroadcaster> transform_broadcaster_;
     geometry_msgs::msg::TransformStamped transform_stamped_;
     bool publish_tf_;
-    // НОВОЕ: в каком фрейме публикуется одометрия.
-    // base_footprint_noisy - «отдельная ветка» для визуализации в RViz;
-    // base_footprint      - чтобы robot_localization принял /odom_noisy без TF-lookup.
-    std::string child_frame_id_;
-
+    std::string child_frame_id_;    // child_frame_id в сообщении (для r_l = base_footprint)
+    std::string tf_child_frame_;    // имя фрейма в TF (base_footprint_noisy)
     // Шум энкодеров
     double encoder_noise_std_;
     std::mt19937 noise_generator_;

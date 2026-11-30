@@ -57,8 +57,6 @@ Visualization Manager:
           Value: true
         base_link:
           Value: true
-        camera_link:
-          Value: true
         caster_front_link:
           Value: true
         caster_rear_link:
@@ -81,8 +79,6 @@ Visualization Manager:
       Tree:
         base_footprint:
           base_link:
-            camera_link:
-              {}
             caster_front_link:
               {}
             caster_rear_link:

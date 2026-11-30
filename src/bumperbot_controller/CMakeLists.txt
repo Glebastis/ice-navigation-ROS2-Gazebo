@@ -27,6 +27,10 @@ add_executable(ground_truth_node src/ground_truth_node.cpp)
 ament_target_dependencies(ground_truth_node
   rclcpp gazebo_msgs nav_msgs geometry_msgs tf2 tf2_ros)
 
+add_executable(pose_bridge src/pose_bridge.cpp)
+ament_target_dependencies(pose_bridge
+  rclcpp nav_msgs geometry_msgs tf2 tf2_ros)
+
 install(DIRECTORY include DESTINATION include)
 
 install(TARGETS
@@ -34,6 +38,13 @@ install(TARGETS
   noisy_controller
   perturbation_node
   ground_truth_node
+  pose_bridge
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+install(PROGRAMS
+  tools/drive_path.py
+  tools/push_test.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -104,6 +104,28 @@ void SimpleController::velCallback(const geometry_msgs::msg::TwistStamped &msg)
     geometry_msgs::msg::Twist cmd;
     cmd.linear = msg.twist.linear;
     cmd.angular = msg.twist.angular;
+
+    // === НОРМАЛИЗАЦИЯ СКОРОСТЕЙ КОЛЁС ===
+    // Вычисляем, какую скорость получит каждое колесо при данной команде.
+    // Если хотя бы одно колесо превышает физический лимит, пропорционально
+    // уменьшаем ОБЕ команды (линейную и угловую), сохраняя их соотношение.
+    // Это предотвращает насыщение в плагине diff_drive и «схлопывание» поворота.
+    const double half_sep = wheel_separation_ / 2.0;
+    const double v_left  = cmd.linear.x - (cmd.angular.z * half_sep);
+    const double v_right = cmd.linear.x + (cmd.angular.z * half_sep);
+
+    // Максимальная скорость колеса (м/с). Подобрана так, чтобы робот
+    // не пробуксовывал и не вставал на дыбы. Можно вынести в параметр.
+    const double max_wheel_speed = 0.4;
+
+    const double max_actual = std::max(std::abs(v_left), std::abs(v_right));
+    if (max_actual > max_wheel_speed) {
+        const double scale = max_wheel_speed / max_actual;
+        cmd.linear.x *= scale;
+        cmd.angular.z *= scale;
+    }
+    // ====================================
+
     cmd_vel_pub_->publish(cmd);
 }
 
@@ -136,12 +158,43 @@ void SimpleController::jointCallback(const sensor_msgs::msg::JointState &state)
     // 2. Время
     const rclcpp::Time msg_time = state.header.stamp;
 
-    // 3. Защита от первого сообщения
+    // 3. Первое сообщение: запоминаем позиции и СРАЗУ публикуем нулевую позу.
+    //    Без этой публикации TF odom->base_footprint не существует, пока не
+    //    придёт первая команда телеопа. slam_toolbox дропает сканы
+    //    ("earlier than all the data in the transform cache"), map->odom
+    //    появляется с задержкой в секунды, RViz не мэтчит фреймы.
     if (first_msg_) {
         left_wheel_prev_pos_ = state.position[left_idx];
         right_wheel_prev_pos_ = state.position[right_idx];
         prev_time_ = msg_time;
         first_msg_ = false;
+        
+        tf2::Quaternion q0;
+        q0.setRPY(0.0, 0.0, theta_);
+
+        odom_msg_.header.stamp = msg_time;
+        odom_msg_.pose.pose.position.x = x_;
+        odom_msg_.pose.pose.position.y = y_;
+        odom_msg_.pose.pose.position.z = 0.0;
+        odom_msg_.pose.pose.orientation.x = q0.getX();
+        odom_msg_.pose.pose.orientation.y = q0.getY();
+        odom_msg_.pose.pose.orientation.z = q0.getZ();
+        odom_msg_.pose.pose.orientation.w = q0.getW();
+        odom_msg_.twist.twist.linear.x  = 0.0;
+        odom_msg_.twist.twist.angular.z = 0.0;
+        odom_pub_->publish(odom_msg_);
+
+        if (publish_tf_) {
+            transform_stamped_.transform.translation.x = x_;
+            transform_stamped_.transform.translation.y = y_;
+            transform_stamped_.transform.translation.z = 0.0;
+            transform_stamped_.transform.rotation.x = q0.getX();
+            transform_stamped_.transform.rotation.y = q0.getY();
+            transform_stamped_.transform.rotation.z = q0.getZ();
+            transform_stamped_.transform.rotation.w = q0.getW();
+            transform_stamped_.header.stamp = msg_time;
+            transform_broadcaster_->sendTransform(transform_stamped_);
+        }
         return;
     }
 
